@@ -647,7 +647,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const errores = [];
     if (!datos.nombre || !datos.apellidos || !datos.numeroDoc || !datos.celular || !datos.direccion ||
-        !datos.fechaNacimiento || !datos.fechaExpedicion || !datos.fechaProceso || !datos.descripcion) {
+        !datos.fechaNacimiento || !datos.fechaProceso || !datos.descripcion) {
       errores.push('Por favor completa todos los campos obligatorios del ciudadano y del trámite.');
     }
     if (datos.fechaNacimiento && datos.fechaExpedicion && datos.fechaExpedicion < datos.fechaNacimiento) {
@@ -1184,10 +1184,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const errores = [];
     if (!datos.nombre || !datos.apellidos || !datos.numeroDoc || !datos.celular || !datos.descripcion ||
-        !datos.fechaNacimiento || !datos.fechaExpedicion || !datos.fechaProceso) {
+        !datos.fechaNacimiento || !datos.fechaProceso) {
       errores.push('Por favor completa todos los campos obligatorios.');
     }
-    if (datos.fechaExpedicion < datos.fechaNacimiento) errores.push('La fecha de expedición no puede ser anterior a la fecha de nacimiento.');
+    if (datos.fechaNacimiento && datos.fechaExpedicion && datos.fechaExpedicion < datos.fechaNacimiento) {
+      errores.push('La fecha de expedición no puede ser anterior a la fecha de nacimiento.');
+    }
     errores.push(...validarDetalleLocal(datos.tipo, datos.detalle));
     if (errores.length) { mostrarToast(errores.join(' '), 'error'); return; }
 

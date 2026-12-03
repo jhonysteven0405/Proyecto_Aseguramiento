@@ -454,7 +454,7 @@ app.post('/api/procesos', async (req, res) => {
       detalle, usuario, id: customId
     } = req.body;
 
-    if (!tipo || !nombre || !apellidos || !tipoDoc || !numeroDoc || !fechaNacimiento || !fechaExpedicion || !descripcion) {
+    if (!tipo || !nombre || !apellidos || !tipoDoc || !numeroDoc || !fechaNacimiento || !descripcion) {
       return res.status(400).json({ ok: false, error: 'Todos los campos marcados como obligatorios deben ser diligenciados.' });
     }
     if (!TIPOS_PROCESO.includes(tipo)) {
@@ -492,7 +492,7 @@ app.post('/api/procesos', async (req, res) => {
       radicado, tipo, nombre.trim(), apellidos.trim(), tipoDoc, String(numeroDoc).trim(),
       celular ? String(celular).trim() : null,
       direccion ? String(direccion).trim() : null,
-      fechaNacimiento, fechaExpedicion,
+      fechaNacimiento, fechaExpedicion ? String(fechaExpedicion).trim() : null,
       fechaProceso || new Date().toISOString().split('T')[0],
       estadoInicial, descripcion.trim(), JSON.stringify(val.detalle),
       usuario ? String(usuario).trim() : null
@@ -532,12 +532,15 @@ app.put('/api/procesos/:id', async (req, res) => {
       fechaNacimiento, fechaExpedicion, fechaProceso, estado, descripcion, detalle, usuario, observacion
     } = req.body;
 
-    const actual = await client.query('SELECT tipo, estado, detalle FROM procesos WHERE id = $1;', [id]);
+    const actual = await client.query('SELECT tipo, estado, detalle, fecha_expedicion FROM procesos WHERE id = $1;', [id]);
     if (actual.rows.length === 0) {
       return res.status(404).json({ ok: false, error: 'Proceso no encontrado para actualizar.' });
     }
     const previo = actual.rows[0];
     const tipoFinal = tipo || previo.tipo;
+    const fechaExpedicionFinal = fechaExpedicion === undefined
+      ? previo.fecha_expedicion
+      : (fechaExpedicion ? String(fechaExpedicion).trim() : null);
 
     if (!TIPOS_PROCESO.includes(tipoFinal)) {
       return res.status(400).json({ ok: false, error: 'Tipo de proceso no válido.' });
@@ -573,7 +576,7 @@ app.put('/api/procesos/:id', async (req, res) => {
         celular = COALESCE($6, celular),
         direccion = COALESCE($7, direccion),
         fecha_nacimiento = COALESCE($8, fecha_nacimiento),
-        fecha_expedicion = COALESCE($9, fecha_expedicion),
+        fecha_expedicion = $9,
         fecha_proceso = COALESCE($10, fecha_proceso),
         estado = COALESCE($11, estado),
         descripcion = COALESCE($12, descripcion),
@@ -584,7 +587,7 @@ app.put('/api/procesos/:id', async (req, res) => {
     `;
     const result = await client.query(updateQuery, [
       tipoFinal, nombre, apellidos, tipoDoc, numeroDoc, celular, direccion,
-      fechaNacimiento, fechaExpedicion, fechaProceso, estado, descripcion,
+      fechaNacimiento, fechaExpedicionFinal, fechaProceso, estado, descripcion,
       JSON.stringify(detalleFinal), id
     ]);
 

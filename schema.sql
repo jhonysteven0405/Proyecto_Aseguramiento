@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS procesos (
     celular VARCHAR(30),
     direccion VARCHAR(200),
     fecha_nacimiento DATE NOT NULL,
-    fecha_expedicion DATE NOT NULL,
+    fecha_expedicion DATE,
     fecha_proceso DATE NOT NULL DEFAULT CURRENT_DATE,
     estado VARCHAR(50) NOT NULL DEFAULT 'En Trámite',
     descripcion TEXT NOT NULL,

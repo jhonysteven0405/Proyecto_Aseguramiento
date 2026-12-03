@@ -79,7 +79,7 @@ async function inicializarTablas() {
         celular VARCHAR(30),
         direccion VARCHAR(200),
         fecha_nacimiento DATE NOT NULL,
-        fecha_expedicion DATE NOT NULL,
+        fecha_expedicion DATE,
         fecha_proceso DATE NOT NULL DEFAULT CURRENT_DATE,
         estado VARCHAR(50) NOT NULL DEFAULT 'En Trámite',
         descripcion TEXT NOT NULL,
@@ -94,6 +94,7 @@ async function inicializarTablas() {
       ALTER TABLE procesos ADD COLUMN IF NOT EXISTS direccion VARCHAR(200);
       ALTER TABLE procesos ADD COLUMN IF NOT EXISTS detalle JSONB NOT NULL DEFAULT '{}'::jsonb;
       ALTER TABLE procesos ADD COLUMN IF NOT EXISTS registrado_por VARCHAR(50);
+      ALTER TABLE procesos ALTER COLUMN fecha_expedicion DROP NOT NULL;
     `);
 
     // 2b. Tabla de historial de estados (módulo de seguimiento)
