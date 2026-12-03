@@ -15,11 +15,11 @@
 const ESTADOS = ['Pendiente', 'En Trámite', 'Aprobado', 'Completado', 'Rechazado'];
 
 const TRANSICIONES = {
-  'Pendiente':  ['En Trámite', 'Rechazado'],
+  'Pendiente': ['En Trámite', 'Rechazado'],
   'En Trámite': ['Aprobado', 'Rechazado'],
-  'Aprobado':   ['Completado', 'Rechazado'],
+  'Aprobado': ['Completado', 'Rechazado'],
   'Completado': [],
-  'Rechazado':  ['En Trámite']
+  'Rechazado': ['En Trámite']
 };
 
 const ESTADOS_FINALES = ['Completado', 'Rechazado'];
@@ -29,28 +29,35 @@ const TIPOS_PROCESO = ['Novedad', 'Afiliación', 'Movilidad', 'Portabilidad'];
 /**
  * Definición de los campos propios de cada módulo (se guardan en la columna JSONB `detalle`).
  * Esta misma definición se usa en el frontend (app.js) para construir los formularios.
+ * Probando
  */
 const CAMPOS_POR_TIPO = {
   'Novedad': [
-    { key: 'tipoNovedad', label: 'Tipo de Novedad', tipo: 'select', requerido: true,
+    {
+      key: 'tipoNovedad', label: 'Tipo de Novedad', tipo: 'select', requerido: true,
       opciones: ['Actualización de datos básicos', 'Inclusión de beneficiario', 'Exclusión de beneficiario',
-                 'Corrección de documento', 'Cambio de IPS primaria', 'Reporte de fallecimiento', 'Otra'] },
+        'Corrección de documento', 'Cambio de IPS primaria', 'Reporte de fallecimiento', 'Otra']
+    },
     { key: 'eps', label: 'EPS', tipo: 'text', requerido: true },
     { key: 'soporte', label: 'Soporte radicado', tipo: 'text', requerido: false }
   ],
   'Afiliación': [
     { key: 'regimen', label: 'Régimen', tipo: 'select', requerido: true, opciones: ['Subsidiado', 'Contributivo'] },
     { key: 'eps', label: 'EPS', tipo: 'text', requerido: true },
-    { key: 'tipoAfiliado', label: 'Tipo de afiliado', tipo: 'select', requerido: true,
-      opciones: ['Cabeza de familia', 'Cotizante', 'Beneficiario', 'Recién nacido'] },
+    {
+      key: 'tipoAfiliado', label: 'Tipo de afiliado', tipo: 'select', requerido: true,
+      opciones: ['Cabeza de familia', 'Cotizante', 'Beneficiario', 'Recién nacido']
+    },
     { key: 'grupoSisben', label: 'Grupo Sisbén IV', tipo: 'text', requerido: false }
   ],
   'Movilidad': [
     { key: 'regimenOrigen', label: 'Régimen de origen', tipo: 'select', requerido: true, opciones: ['Subsidiado', 'Contributivo'] },
     { key: 'regimenDestino', label: 'Régimen de destino', tipo: 'select', requerido: true, opciones: ['Contributivo', 'Subsidiado'] },
     { key: 'eps', label: 'EPS', tipo: 'text', requerido: true },
-    { key: 'motivo', label: 'Motivo de la movilidad', tipo: 'select', requerido: true,
-      opciones: ['Vinculación laboral', 'Pérdida de capacidad de pago', 'Pensión', 'Otro'] }
+    {
+      key: 'motivo', label: 'Motivo de la movilidad', tipo: 'select', requerido: true,
+      opciones: ['Vinculación laboral', 'Pérdida de capacidad de pago', 'Pensión', 'Otro']
+    }
   ],
   'Portabilidad': [
     { key: 'municipioOrigen', label: 'Municipio de origen', tipo: 'text', requerido: true },
