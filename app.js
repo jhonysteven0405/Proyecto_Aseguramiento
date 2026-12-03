@@ -13,30 +13,26 @@ document.addEventListener('DOMContentLoaded', () => {
   // =========================================================================
   // 1. CONFIGURACIÓN, CREDENCIALES Y CATÁLOGOS
   // =========================================================================
+  // Alias de usuario para resaltar la pestaña de rol en el login.
+  // Las contraseñas NO están en el navegador: se validan únicamente en el servidor.
   const USUARIOS_CONFIG = {
-    administrador: {
-      username: 'administrador',
-      alias: ['admin', 'administrador'],
-      password: '1087418402',
-      rol: 'Administrador',
-      nombreCompleto: 'Administrador del Sistema',
-      badgeText: 'Administrador (Acceso Total)',
-      badgeClass: 'role-admin'
-    },
-    coordinador: {
-      username: 'coordinador',
-      alias: ['coordinador', 'cordinador'],
-      password: '1087424092',
-      rol: 'Coordinador',
-      nombreCompleto: 'Coordinador de Aseguramiento',
-      badgeText: 'Coordinador (Gestión de Aseguramiento)',
-      badgeClass: 'role-coord'
-    }
+    administrador: { alias: ['admin', 'administrador'] },
+    coordinador: { alias: ['coordinador', 'cordinador'] }
   };
 
   const STORAGE_KEY_PROCESOS = 'aseguramiento_procesos_v3';
   const STORAGE_KEY_SESION = 'aseguramiento_sesion_activa';
   const STORAGE_KEY_USUARIO = 'aseguramiento_usuario_activo';
+  const STORAGE_KEY_TOKEN = 'aseguramiento_token';
+
+  function tokenSesion() {
+    return sessionStorage.getItem(STORAGE_KEY_TOKEN);
+  }
+
+  function cabecerasAuth() {
+    const t = tokenSesion();
+    return t ? { Authorization: `Bearer ${t}` } : {};
+  }
 
   // Catálogo por defecto (espejo de estados.js del backend). Se reemplaza con /api/catalogos si hay conexión.
   let CATALOGO = {
@@ -170,7 +166,12 @@ document.addEventListener('DOMContentLoaded', () => {
   let usuarioActual = null;
   const filtrosSeccion = {}; // { Novedad: { q, estado, desde, hasta }, ... }
 
-  const hoyStr = new Date().toISOString().split('T')[0];
+  // Fecha local AAAA-MM-DD (toISOString usa UTC: en Colombia, después de las 7 p. m. daría el día siguiente)
+  function fechaLocalISO(d = new Date()) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  const hoyStr = fechaLocalISO();
   const modalFechaProceso = document.getElementById('modalFechaProceso');
   const inlineFechaProceso = document.getElementById('inlineFechaProceso');
   if (modalFechaProceso) modalFechaProceso.value = hoyStr;
@@ -193,10 +194,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const res = await fetch(ruta, {
       cache: 'no-store',
       ...opciones,
-      headers: { 'Content-Type': 'application/json', ...(opciones.headers || {}) }
+      headers: { 'Content-Type': 'application/json', ...cabecerasAuth(), ...(opciones.headers || {}) }
     });
     let json = null;
     try { json = await res.json(); } catch (e) { /* respuesta sin cuerpo */ }
+    if (res.status === 401 && tokenSesion()) {
+      // La sesión venció o el servidor se reinició: volver al inicio de sesión
+      forzarCierreSesion('Su sesión venció. Inicie sesión nuevamente.');
+    }
     if (!res.ok || !json || json.ok === false) {
       const error = new Error((json && json.error) || `Error HTTP ${res.status}`);
       error.status = res.status;
@@ -247,6 +252,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (statusJson.postgres && statusJson.postgres.ok) {
           await cargarCatalogos();
+          if (!tokenSesion()) return; // Sin sesión no se consultan datos de ciudadanos
           const json = await api('/api/procesos');
           if (Array.isArray(json.data)) {
             procesos = json.data.map(normalizarProceso);
@@ -259,6 +265,7 @@ document.addEventListener('DOMContentLoaded', () => {
         actualizarIndicadorDB({ ok: false, error: 'Servidor respondió con código ' + statusRes.status });
       }
     } catch (e) {
+      if (e.status === 401) return; // forzarCierreSesion ya devolvió al login
       actualizarIndicadorDB({ ok: false, error: 'No se puede contactar al servidor Backend en /api' });
     }
 
@@ -315,19 +322,8 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  if (sessionStorage.getItem(STORAGE_KEY_SESION) === 'true') {
-    const sesionUsuarioRaw = sessionStorage.getItem(STORAGE_KEY_USUARIO);
-    if (sesionUsuarioRaw) {
-      try {
-        const u = JSON.parse(sesionUsuarioRaw);
-        usuarioActual = u;
-        aplicarVisualizacionRol(u);
-      } catch (err) {
-        console.warn('Error al restaurar sesión de usuario:', err);
-      }
-    }
-    iniciarSesionVisual(sessionStorage.getItem('hora_ingreso') || obtenerHoraActual());
-  }
+  // La restauración de sesión (al recargar la página) se hace al final del archivo,
+  // cuando todas las constantes que usa actualizarDashboard() ya están inicializadas.
 
   function aplicarVisualizacionRol(usuario) {
     if (!usuario) return;
@@ -343,33 +339,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function aplicarSesionUsuario(usuarioData, hora) {
+  function aplicarSesionUsuario(usuarioData, hora, token) {
     usuarioActual = usuarioData;
+    sessionStorage.setItem(STORAGE_KEY_TOKEN, token);
     sessionStorage.setItem(STORAGE_KEY_SESION, 'true');
     sessionStorage.setItem('hora_ingreso', hora);
     sessionStorage.setItem(STORAGE_KEY_USUARIO, JSON.stringify(usuarioData));
     aplicarVisualizacionRol(usuarioData);
     iniciarSesionVisual(hora);
     sincronizarConPostgres();
-  }
-
-  function validarCredencialesLocales(user, pass) {
-    const u = (user || '').trim().toLowerCase();
-    const p = String(pass || '').trim();
-    const esAdminUser = USUARIOS_CONFIG.administrador.alias.includes(u);
-    const esCoordUser = USUARIOS_CONFIG.coordinador.alias.includes(u);
-
-    if (esAdminUser) {
-      if (p === USUARIOS_CONFIG.administrador.password) return { ok: true, usuario: USUARIOS_CONFIG.administrador };
-      return { ok: false, error: 'Contraseña incorrecta para el perfil de Administrador.' };
-    }
-    if (esCoordUser) {
-      if (p === USUARIOS_CONFIG.coordinador.password) return { ok: true, usuario: USUARIOS_CONFIG.coordinador };
-      return { ok: false, error: 'Contraseña incorrecta para el perfil de Coordinador.' };
-    }
-    if (p === USUARIOS_CONFIG.administrador.password) return { ok: true, usuario: USUARIOS_CONFIG.administrador };
-    if (p === USUARIOS_CONFIG.coordinador.password) return { ok: true, usuario: USUARIOS_CONFIG.coordinador };
-    return { ok: false, error: 'Credenciales inválidas. Verifica tu usuario y contraseña para ingresar.' };
   }
 
   btnTogglePassword.addEventListener('click', () => {
@@ -393,43 +371,28 @@ document.addEventListener('DOMContentLoaded', () => {
     btnSubmit.classList.add('loading');
     btnSubmit.disabled = true;
 
+    let mensajeError = 'No se puede contactar al servidor. Verifique que el sistema esté en ejecución e intente de nuevo.';
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: user || rolSeleccionado, password: pass })
       });
-      if (res.ok) {
-        const resData = await res.json();
-        if (resData.ok && resData.usuario) {
-          aplicarSesionUsuario(resData.usuario, obtenerHoraActual());
-          return;
-        }
-      } else if (res.status === 401 || res.status === 403) {
-        const resData = await res.json().catch(() => ({}));
-        btnSubmit.classList.remove('loading');
-        btnSubmit.disabled = false;
-        mostrarAlerta(resData.error || 'Credenciales inválidas.', 'error');
-        inputContrasena.value = '';
-        inputContrasena.focus();
+      const resData = await res.json().catch(() => ({}));
+      if (res.ok && resData.ok && resData.usuario && resData.token) {
+        aplicarSesionUsuario(resData.usuario, obtenerHoraActual(), resData.token);
         return;
       }
+      mensajeError = resData.error || `Error del servidor (${res.status}).`;
     } catch (err) {
-      console.warn('API no disponible para autenticación en PostgreSQL, verificando localmente:', err);
+      console.warn('API no disponible para autenticación:', err);
     }
 
-    setTimeout(() => {
-      const resultado = validarCredencialesLocales(user || rolSeleccionado, pass);
-      if (resultado.ok) {
-        aplicarSesionUsuario(resultado.usuario, obtenerHoraActual());
-      } else {
-        btnSubmit.classList.remove('loading');
-        btnSubmit.disabled = false;
-        mostrarAlerta(resultado.error, 'error');
-        inputContrasena.value = '';
-        inputContrasena.focus();
-      }
-    }, 250);
+    btnSubmit.classList.remove('loading');
+    btnSubmit.disabled = false;
+    mostrarAlerta(mensajeError, 'error');
+    inputContrasena.value = '';
+    inputContrasena.focus();
   });
 
   [inputUsuario, inputContrasena].forEach(input => {
@@ -457,16 +420,28 @@ document.addEventListener('DOMContentLoaded', () => {
     actualizarDashboard();
   }
 
-  btnLogout.addEventListener('click', () => {
+  // Cierra la sesión en el navegador y borra los datos de ciudadanos guardados localmente
+  function forzarCierreSesion(mensaje) {
     sessionStorage.removeItem(STORAGE_KEY_SESION);
     sessionStorage.removeItem('hora_ingreso');
     sessionStorage.removeItem(STORAGE_KEY_USUARIO);
+    sessionStorage.removeItem(STORAGE_KEY_TOKEN);
+    localStorage.removeItem(STORAGE_KEY_PROCESOS);
     usuarioActual = null;
     vistaDashboard.classList.add('hidden');
     vistaLogin.classList.remove('hidden');
     inputContrasena.value = '';
     alertBox.classList.remove('show');
     cambiarRolLogin('administrador');
+    if (mensaje) mostrarAlerta(mensaje, 'error');
+  }
+
+  btnLogout.addEventListener('click', () => {
+    const token = tokenSesion();
+    if (token) {
+      fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }
+    forzarCierreSesion();
   });
 
   // =========================================================================
@@ -1581,7 +1556,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Marcar botón rápido correspondiente
     let matchRange = 'all';
     if (opciones.desde || opciones.hasta) {
-      const hoy = new Date().toISOString().split('T')[0];
+      const hoy = fechaLocalISO();
       if (opciones.desde === hoy && opciones.hasta === hoy) matchRange = 'today';
       else matchRange = '';
     }
@@ -1706,9 +1681,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (tipo && tipo !== 'all') params.set('tipo', tipo);
             if (estado && estado !== 'all') params.set('estado', estado);
             params.set('formato', formato);
-            params.set('usuario', usuarioActual ? (usuarioActual.nombreCompleto || usuarioActual.username) : 'Usuario Activo');
 
-            const resp = await fetch(`/api/procesos/exportar?${params.toString()}`);
+            const resp = await fetch(`/api/procesos/exportar?${params.toString()}`, { headers: cabecerasAuth() });
+            if (resp.status === 401) {
+              forzarCierreSesion('Su sesión venció. Inicie sesión nuevamente.');
+              return;
+            }
             if (resp.ok) {
               const disp = resp.headers.get('Content-Disposition');
               if (disp && disp.includes('filename=')) {
@@ -1741,7 +1719,7 @@ document.addEventListener('DOMContentLoaded', () => {
             usuario: usuarioActual ? (usuarioActual.nombreCompleto || usuarioActual.username) : 'Usuario Activo'
           });
 
-          const timestamp = new Date().toISOString().slice(0, 10);
+          const timestamp = fechaLocalISO();
           const moduloPrefix = (tipo && tipo !== 'all') ? tipo.replace(/\s+/g, '_') : 'Procesos_Aseguramiento';
           let nombreRango = '';
           if (desde && hasta) nombreRango = `_${desde}_a_${hasta}`;
@@ -1822,6 +1800,21 @@ document.addEventListener('DOMContentLoaded', () => {
       </svg><span>${escapeHtml(mensaje)}</span>`;
     document.body.appendChild(toast);
     setTimeout(() => toast.remove(), tipo === 'error' ? 5000 : 3500);
+  }
+
+  // Restaurar la sesión activa al recargar la página
+  if (sessionStorage.getItem(STORAGE_KEY_SESION) === 'true' && tokenSesion()) {
+    const sesionUsuarioRaw = sessionStorage.getItem(STORAGE_KEY_USUARIO);
+    if (sesionUsuarioRaw) {
+      try {
+        const u = JSON.parse(sesionUsuarioRaw);
+        usuarioActual = u;
+        aplicarVisualizacionRol(u);
+      } catch (err) {
+        console.warn('Error al restaurar sesión de usuario:', err);
+      }
+    }
+    iniciarSesionVisual(sessionStorage.getItem('hora_ingreso') || obtenerHoraActual());
   }
 
   actualizarDashboard();

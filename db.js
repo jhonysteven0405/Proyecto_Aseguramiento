@@ -1,5 +1,6 @@
 const { Pool } = require('pg');
 require('dotenv').config();
+const { hashPassword } = require('./auth');
 
 // Configuración de conexión flexible: admite DATABASE_URL (para servicios en la nube como Neon, Supabase, Render)
 // o variables individuales (para PostgreSQL local o servidor corporativo)
@@ -119,19 +120,34 @@ async function inicializarTablas() {
       CREATE INDEX IF NOT EXISTS idx_procesos_fecha_proceso ON procesos(fecha_proceso DESC);
     `);
 
-    // 4. Usuarios por defecto (Administrador y Coordinador)
-    await client.query(`
-      INSERT INTO usuarios (username, password_hash, nombre_completo, rol)
-      VALUES 
-        ('admin', '1087418402', 'Administrador del Sistema', 'Administrador'),
-        ('administrador', '1087418402', 'Administrador del Sistema', 'Administrador'),
-        ('coordinador', '1087424092', 'Coordinador de Aseguramiento', 'Coordinador'),
-        ('cordinador', '1087424092', 'Coordinador de Aseguramiento', 'Coordinador')
-      ON CONFLICT (username) DO UPDATE 
-        SET password_hash = EXCLUDED.password_hash,
-            nombre_completo = EXCLUDED.nombre_completo,
-            rol = EXCLUDED.rol;
-    `);
+    // 4. Usuarios
+    // 4a. Migrar contraseñas antiguas guardadas en texto plano a hash scrypt
+    const planos = await client.query(`SELECT id, password_hash FROM usuarios WHERE password_hash NOT LIKE 'scrypt$%';`);
+    for (const u of planos.rows) {
+      await client.query('UPDATE usuarios SET password_hash = $1 WHERE id = $2;', [hashPassword(u.password_hash), u.id]);
+    }
+    if (planos.rows.length) console.log(`🔐 ${planos.rows.length} contraseña(s) migradas de texto plano a hash.`);
+
+    // 4b. Usuarios iniciales: solo se crean si no existen y si sus contraseñas están definidas en .env
+    //     (ADMIN_PASSWORD y COORD_PASSWORD). Nunca se sobrescribe una contraseña existente.
+    const usuariosIniciales = [
+      { username: 'administrador', password: process.env.ADMIN_PASSWORD, nombre: 'Administrador del Sistema', rol: 'Administrador' },
+      { username: 'coordinador', password: process.env.COORD_PASSWORD, nombre: 'Coordinador de Aseguramiento', rol: 'Coordinador' }
+    ];
+    for (const u of usuariosIniciales) {
+      const existe = await client.query('SELECT 1 FROM usuarios WHERE rol = $1 LIMIT 1;', [u.rol]);
+      if (existe.rows.length) continue;
+      if (!u.password) {
+        console.warn(`⚠️ No existe usuario con rol ${u.rol}. Defina ${u.rol === 'Administrador' ? 'ADMIN_PASSWORD' : 'COORD_PASSWORD'} en .env para crearlo.`);
+        continue;
+      }
+      await client.query(
+        `INSERT INTO usuarios (username, password_hash, nombre_completo, rol) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (username) DO NOTHING;`,
+        [u.username, hashPassword(u.password), u.nombre, u.rol]
+      );
+      console.log(`✅ Usuario inicial "${u.username}" creado.`);
+    }
 
     // 5. Semilla inicial de procesos si la tabla está vacía
     const countRes = await client.query('SELECT COUNT(*) FROM procesos;');

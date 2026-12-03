@@ -107,9 +107,21 @@ npm test           # pruebas preliminares (requiere el servidor en marcha)
 
 ---
 
-## 🛡️ Credenciales de acceso
+## 🛡️ Acceso y seguridad
 
-| Perfil | Usuario | Contraseña |
-| :--- | :--- | :--- |
-| Administrador | `administrador` (o `admin`) | `1087418402` |
-| Coordinador | `coordinador` | `1087424092` |
+| Perfil | Usuario |
+| :--- | :--- |
+| Administrador | `administrador` (o `admin`) |
+| Coordinador | `coordinador` |
+
+- Las contraseñas **no** están en el código: se guardan en la base de datos con hash (scrypt) y solo el servidor las valida.
+- Si la base de datos está vacía, los usuarios iniciales se crean con las contraseñas definidas en `.env`:
+  ```env
+  ADMIN_PASSWORD=una_contraseña_segura
+  COORD_PASSWORD=otra_contraseña_segura
+  ```
+  Si ya existen usuarios, esas variables no cambian sus contraseñas. Las contraseñas antiguas guardadas en texto plano se convierten a hash automáticamente.
+- Toda la API (excepto `/api/status`, `/api/catalogos` e inicio/cierre de sesión) exige iniciar sesión. La sesión dura 8 horas; al reiniciar el servidor hay que volver a ingresar.
+- Tras 5 intentos fallidos de inicio de sesión desde un mismo equipo, el acceso se bloquea 15 minutos.
+- `POST /api/init-db` solo lo puede ejecutar el Administrador.
+- Para `npm test` defina `TEST_ADMIN_PASSWORD` (o `ADMIN_PASSWORD`) con la contraseña del administrador. Las pruebas crean y eliminan registros: ejecútelas contra una base de datos de pruebas, no la de producción.

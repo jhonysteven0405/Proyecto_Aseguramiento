@@ -56,10 +56,9 @@ CREATE INDEX IF NOT EXISTS idx_procesos_numero_doc ON procesos(numero_doc);
 CREATE INDEX IF NOT EXISTS idx_procesos_estado ON procesos(estado);
 CREATE INDEX IF NOT EXISTS idx_procesos_fecha_proceso ON procesos(fecha_proceso DESC);
 
--- 4. Usuario Inicial de Demostración (Credenciales: admin / 1234)
-INSERT INTO usuarios (username, password_hash, nombre_completo, rol)
-VALUES ('admin', '1234', 'Administrador del Sistema', 'Operador Activo')
-ON CONFLICT (username) DO NOTHING;
+-- 4. Usuarios: no se crean aquí. Al iniciar el servidor (o con "npm run init-db") se crean
+--    el Administrador y el Coordinador con contraseñas con hash, tomadas de ADMIN_PASSWORD
+--    y COORD_PASSWORD en el archivo .env.
 
 -- 5. Registros Iniciales de Demostración
 INSERT INTO procesos (id, tipo, nombre, apellidos, tipo_doc, numero_doc, celular, direccion, fecha_nacimiento, fecha_expedicion, fecha_proceso, estado, descripcion, detalle)

@@ -9,6 +9,10 @@ const {
   esEstadoValido, puedeTransitar, validarDetalle
 } = require('./estados');
 const { generateXlsx, generateCsv, buildExportData } = require('./excel-exporter');
+const {
+  hashPassword, esHash, verificarPassword, crearSesion, cerrarSesion, tokenDeLaPeticion,
+  requiereSesion, requiereAdmin, ipBloqueada, registrarIntentoFallido, limpiarIntentos
+} = require('./auth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -18,8 +22,16 @@ app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Servir archivos estáticos del frontend (HTML, CSS, JS, Imágenes)
-app.use(express.static(path.join(__dirname)));
+// Servir SOLO los archivos del frontend (HTML, CSS, JS, imágenes).
+// No se publica toda la carpeta: server.js, db.js, schema.sql, test-api.js, etc. quedan privados.
+const ARCHIVOS_PUBLICOS = new Set([
+  '/index.html', '/styles.css', '/app.js', '/excel-exporter.js',
+  '/logo.png', '/logo-alcaldia.png', '/escudo-sapuyes.jpg'
+]);
+app.use((req, res, next) => {
+  if (ARCHIVOS_PUBLICOS.has(req.path)) return res.sendFile(path.join(__dirname, req.path));
+  next();
+});
 
 // =============================================================================
 // RUTAS DE LA API REST
@@ -34,7 +46,8 @@ app.get('/api/status', async (req, res) => {
     servidor: 'Activo',
     puerto: PORT,
     timestamp: new Date().toISOString(),
-    postgres: estadoDb
+    // No se expone la versión del motor ni el detalle técnico a usuarios no autenticados
+    postgres: { ok: estadoDb.ok, database: estadoDb.database, timestamp: estadoDb.timestamp, error: estadoDb.ok ? undefined : 'No disponible' }
   });
 });
 
@@ -42,114 +55,70 @@ app.get('/api/status', async (req, res) => {
  * 2. Autenticación de usuarios (Administrador y Coordinador)
  */
 app.post('/api/auth/login', async (req, res) => {
-  const { username, password } = req.body;
+  const { username, password } = req.body || {};
+  const ip = req.ip;
 
-  if (!password) {
-    return res.status(400).json({ ok: false, error: 'Contraseña requerida.' });
+  if (ipBloqueada(ip)) {
+    return res.status(429).json({ ok: false, error: 'Demasiados intentos fallidos. Espere 15 minutos e intente de nuevo.' });
+  }
+  if (!username || !String(username).trim() || !password) {
+    return res.status(400).json({ ok: false, error: 'Usuario y contraseña son obligatorios.' });
   }
 
-  const userClean = (username || '').trim().toLowerCase();
+  const userClean = String(username).trim().toLowerCase();
   const passClean = String(password).trim();
 
   try {
-    // Buscar coincidencia en tabla de usuarios de PostgreSQL
-    const query = `
-      SELECT id, username, nombre_completo, rol, activo, password_hash
-      FROM usuarios 
-      WHERE (
-        LOWER(username) = LOWER($1) OR 
-        (LOWER($1) IN ('admin', 'administrador') AND LOWER(username) IN ('admin', 'administrador')) OR
-        (LOWER($1) IN ('coordinador', 'cordinador') AND LOWER(username) IN ('coordinador', 'cordinador'))
-      ) AND password_hash = $2;
-    `;
-    const result = await pool.query(query, [userClean, passClean]);
+    // Usuarios candidatos (se admiten los alias admin/administrador y coordinador/cordinador)
+    const result = await pool.query(
+      `SELECT id, username, nombre_completo, rol, activo, password_hash
+       FROM usuarios
+       WHERE LOWER(username) = $1
+          OR ($1 IN ('admin', 'administrador') AND LOWER(username) IN ('admin', 'administrador'))
+          OR ($1 IN ('coordinador', 'cordinador') AND LOWER(username) IN ('coordinador', 'cordinador'))
+       ORDER BY (LOWER(username) = $1) DESC;`,
+      [userClean]
+    );
 
-    if (result.rows.length > 0) {
-      const usuario = result.rows[0];
-      if (!usuario.activo) {
-        return res.status(403).json({ ok: false, error: 'Este usuario se encuentra inactivo.' });
-      }
-      const esAdmin = usuario.rol.toLowerCase().includes('admin');
-      return res.json({
-        ok: true,
-        usuario: {
-          id: usuario.id,
-          username: usuario.username,
-          nombreCompleto: usuario.nombre_completo,
-          rol: usuario.rol,
-          badgeText: esAdmin ? 'Administrador (Acceso Total)' : 'Coordinador (Gestión de Aseguramiento)',
-          badgeClass: esAdmin ? 'role-admin' : 'role-coord'
-        }
-      });
+    const usuario = result.rows.find(u => verificarPassword(passClean, u.password_hash));
+    if (!usuario) {
+      registrarIntentoFallido(ip);
+      return res.status(401).json({ ok: false, error: 'Credenciales inválidas.' });
+    }
+    if (!usuario.activo) {
+      return res.status(403).json({ ok: false, error: 'Este usuario se encuentra inactivo.' });
+    }
+    limpiarIntentos(ip);
+
+    // Si la contraseña aún estaba en texto plano, guardarla con hash
+    if (!esHash(usuario.password_hash)) {
+      await pool.query('UPDATE usuarios SET password_hash = $1 WHERE id = $2;', [hashPassword(passClean), usuario.id]);
     }
 
-    // Validación directa por contraseña en caso de login rápido o usuario genérico
-    if (passClean === '1087418402') {
-      return res.json({
-        ok: true,
-        usuario: {
-          id: 1,
-          username: 'administrador',
-          nombreCompleto: 'Administrador del Sistema',
-          rol: 'Administrador',
-          badgeText: 'Administrador (Acceso Total)',
-          badgeClass: 'role-admin'
-        }
-      });
-    }
-
-    if (passClean === '1087424092') {
-      return res.json({
-        ok: true,
-        usuario: {
-          id: 2,
-          username: 'coordinador',
-          nombreCompleto: 'Coordinador de Aseguramiento',
-          rol: 'Coordinador',
-          badgeText: 'Coordinador (Gestión de Aseguramiento)',
-          badgeClass: 'role-coord'
-        }
-      });
-    }
-
-    // Si no coincide en la base de datos
-    return res.status(401).json({ ok: false, error: 'Credenciales inválidas.' });
+    const esAdmin = usuario.rol.toLowerCase().includes('admin');
+    const datosUsuario = {
+      id: usuario.id,
+      username: usuario.username,
+      nombreCompleto: usuario.nombre_completo,
+      rol: usuario.rol,
+      badgeText: esAdmin ? 'Administrador (Acceso Total)' : 'Coordinador (Gestión de Aseguramiento)',
+      badgeClass: esAdmin ? 'role-admin' : 'role-coord'
+    };
+    const token = crearSesion(datosUsuario);
+    return res.json({ ok: true, token, usuario: datosUsuario });
   } catch (err) {
     console.error('Error en login contra PostgreSQL:', err.message);
-    
-    // Fallback de contingencia si PostgreSQL no está disponible en el momento
-    if ((userClean === 'admin' || userClean === 'administrador' || !userClean) && passClean === '1087418402') {
-      return res.json({
-        ok: true,
-        aviso: 'Acceso Administrador concedido en modo contingencia (PostgreSQL fuera de línea)',
-        usuario: {
-          id: 1,
-          username: 'administrador',
-          nombreCompleto: 'Administrador del Sistema',
-          rol: 'Administrador',
-          badgeText: 'Administrador (Acceso Total)',
-          badgeClass: 'role-admin'
-        }
-      });
-    }
-
-    if ((userClean === 'coordinador' || userClean === 'cordinador' || !userClean) && passClean === '1087424092') {
-      return res.json({
-        ok: true,
-        aviso: 'Acceso Coordinador concedido en modo contingencia (PostgreSQL fuera de línea)',
-        usuario: {
-          id: 2,
-          username: 'coordinador',
-          nombreCompleto: 'Coordinador de Aseguramiento',
-          rol: 'Coordinador',
-          badgeText: 'Coordinador (Gestión de Aseguramiento)',
-          badgeClass: 'role-coord'
-        }
-      });
-    }
-
-    res.status(500).json({ ok: false, error: 'Error al conectar con la base de datos: ' + err.message });
+    res.status(503).json({ ok: false, error: 'No fue posible validar las credenciales: la base de datos no está disponible.' });
   }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  cerrarSesion(tokenDeLaPeticion(req));
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/sesion', requiereSesion, (req, res) => {
+  res.json({ ok: true, usuario: req.usuario });
 });
 
 // =============================================================================
@@ -190,6 +159,11 @@ const COLUMNAS_ULTIMO_MOVIMIENTO = `
   um.ultimo_estado_anterior AS "ultimoEstadoAnterior"`;
 
 const REGEX_FECHA = /^\d{4}-\d{2}-\d{2}$/;
+
+// Fecha local AAAA-MM-DD (toISOString usa UTC y después de las 7 p. m. en Colombia daría el día siguiente)
+function fechaLocalISO(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 /**
  * Construye la cláusula WHERE a partir de los filtros de consulta (ACT 55 y 56):
@@ -293,6 +267,12 @@ app.get('/api/catalogos', (req, res) => {
 });
 
 // =============================================================================
+// A PARTIR DE AQUÍ, TODA RUTA /api EXIGE SESIÓN INICIADA
+// (públicas solo: /api/status, /api/auth/login, /api/auth/logout y /api/catalogos)
+// =============================================================================
+app.use('/api', requiereSesion);
+
+// =============================================================================
 // 4. LISTAR PROCESOS CON BÚSQUEDA Y FILTROS (ACT 48, 51, 54, 55, 56)
 // =============================================================================
 app.get('/api/procesos', async (req, res) => {
@@ -312,7 +292,8 @@ app.get('/api/procesos', async (req, res) => {
 // =============================================================================
 app.get('/api/procesos/exportar', async (req, res) => {
   try {
-    const { desde, hasta, tipo, estado, search, formato = 'xlsx', usuario } = req.query;
+    const { desde, hasta, tipo, estado, formato = 'xlsx' } = req.query;
+    const usuario = req.usuario.nombreCompleto || req.usuario.username;
     const { where, params } = construirFiltros(req.query);
     const query = `SELECT ${COLUMNAS_PROCESO}, ${COLUMNAS_ULTIMO_MOVIMIENTO} FROM procesos ${JOIN_ULTIMO_MOVIMIENTO}${where} ORDER BY fecha_proceso DESC, created_at DESC;`;
     const result = await pool.query(query, params);
@@ -323,10 +304,10 @@ app.get('/api/procesos/exportar', async (req, res) => {
       hasta,
       tipo: tipo || 'all',
       estado: estado || 'all',
-      usuario: usuario || 'Administrador'
+      usuario
     });
 
-    const timestamp = new Date().toISOString().slice(0, 10);
+    const timestamp = fechaLocalISO();
     const moduloPrefix = (tipo && tipo !== 'all') ? tipo.replace(/\s+/g, '_') : 'Procesos_Aseguramiento';
     let nombreRango = '';
     if (desde && hasta) nombreRango = `_${desde}_a_${hasta}`;
@@ -451,8 +432,10 @@ app.post('/api/procesos', async (req, res) => {
     const {
       tipo, nombre, apellidos, tipoDoc, numeroDoc, celular, direccion,
       fechaNacimiento, fechaExpedicion, fechaProceso, estado, descripcion,
-      detalle, usuario, id: customId
+      detalle, id: customId
     } = req.body;
+    // El usuario siempre es el de la sesión (no se acepta el que envíe el cliente)
+    const usuario = req.usuario.username;
 
     if (!tipo || !nombre || !apellidos || !tipoDoc || !numeroDoc || !fechaNacimiento || !descripcion) {
       return res.status(400).json({ ok: false, error: 'Todos los campos marcados como obligatorios deben ser diligenciados.' });
@@ -493,16 +476,16 @@ app.post('/api/procesos', async (req, res) => {
       celular ? String(celular).trim() : null,
       direccion ? String(direccion).trim() : null,
       fechaNacimiento, fechaExpedicion ? String(fechaExpedicion).trim() : null,
-      fechaProceso || new Date().toISOString().split('T')[0],
+      fechaProceso || fechaLocalISO(),
       estadoInicial, descripcion.trim(), JSON.stringify(val.detalle),
-      usuario ? String(usuario).trim() : null
+      usuario
     ];
     const result = await client.query(insertQuery, values);
 
     await client.query(
       `INSERT INTO historial_estados (proceso_id, estado_anterior, estado_nuevo, observacion, usuario)
        VALUES ($1, NULL, $2, 'Registro inicial del proceso', $3);`,
-      [radicado, estadoInicial, usuario || 'sistema']
+      [radicado, estadoInicial, usuario]
     );
 
     await client.query('COMMIT');
@@ -529,8 +512,9 @@ app.put('/api/procesos/:id', async (req, res) => {
     const { id } = req.params;
     const {
       tipo, nombre, apellidos, tipoDoc, numeroDoc, celular, direccion,
-      fechaNacimiento, fechaExpedicion, fechaProceso, estado, descripcion, detalle, usuario, observacion
+      fechaNacimiento, fechaExpedicion, fechaProceso, estado, descripcion, detalle, observacion
     } = req.body;
+    const usuario = req.usuario.username;
 
     const actual = await client.query('SELECT tipo, estado, detalle, fecha_expedicion FROM procesos WHERE id = $1;', [id]);
     if (actual.rows.length === 0) {
@@ -596,7 +580,7 @@ app.put('/api/procesos/:id', async (req, res) => {
       await client.query(
         `INSERT INTO historial_estados (proceso_id, estado_anterior, estado_nuevo, observacion, usuario)
          VALUES ($1, $2, $3, $4, $5);`,
-        [id, previo.estado, estado, observacion || 'Estado modificado desde el formulario de edición', usuario || 'sistema']
+        [id, previo.estado, estado, observacion || 'Estado modificado desde el formulario de edición', usuario]
       );
     }
 
@@ -618,7 +602,8 @@ app.patch('/api/procesos/:id/estado', async (req, res) => {
   const client = await pool.connect();
   try {
     const { id } = req.params;
-    const { estado, observacion, usuario } = req.body;
+    const { estado, observacion } = req.body;
+    const usuario = req.usuario.username;
 
     if (!estado || !esEstadoValido(estado)) {
       return res.status(400).json({ ok: false, error: `Estado no válido. Use: ${ESTADOS.join(', ')}.` });
@@ -653,7 +638,7 @@ app.patch('/api/procesos/:id/estado', async (req, res) => {
       `INSERT INTO historial_estados (proceso_id, estado_anterior, estado_nuevo, observacion, usuario)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, estado_anterior AS "estadoAnterior", estado_nuevo AS "estadoNuevo", observacion, usuario, fecha;`,
-      [id, estadoActual, estado, observacion ? String(observacion).trim() : null, usuario || 'sistema']
+      [id, estadoActual, estado, observacion ? String(observacion).trim() : null, usuario]
     );
     await client.query('COMMIT');
 
@@ -693,7 +678,7 @@ app.delete('/api/procesos/:id', async (req, res) => {
 // =============================================================================
 // 12. INICIALIZAR MANUALMENTE LA BASE DE DATOS
 // =============================================================================
-app.post('/api/init-db', async (req, res) => {
+app.post('/api/init-db', requiereAdmin, async (req, res) => {
   try {
     await inicializarTablas();
     res.json({ ok: true, mensaje: 'Base de datos inicializada con éxito.' });

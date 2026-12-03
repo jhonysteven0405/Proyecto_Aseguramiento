@@ -10,14 +10,18 @@ const fs = require('fs');
 const path = require('path');
 const { ESTADOS, TRANSICIONES, puedeTransitar, validarDetalle } = require('./estados');
 
+require('dotenv').config();
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
+// Contraseña del administrador para las pruebas (no se escribe en el código)
+const ADMIN_PASSWORD = process.env.TEST_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD;
 const resultados = [];
 let contador = 0;
+let token = null;
 
-async function http(metodo, ruta, cuerpo) {
+async function http(metodo, ruta, cuerpo, { sinToken = false } = {}) {
   const res = await fetch(BASE_URL + ruta, {
     method: metodo,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(token && !sinToken ? { Authorization: `Bearer ${token}` } : {}) },
     body: cuerpo ? JSON.stringify(cuerpo) : undefined
   });
   let json = null;
@@ -67,15 +71,35 @@ async function main() {
     return `${r.json.tipos.length} tipos, ${r.json.estados.length} estados`;
   });
 
-  await prueba('Autenticación', 'Login de administrador con credenciales válidas', async () => {
-    const r = await http('POST', '/api/auth/login', { username: 'admin', password: '1087418402' });
-    esperar(r.status === 200 && r.json.ok && r.json.usuario.rol === 'Administrador', 'Login fallido');
-  });
-
   await prueba('Autenticación', 'Login con contraseña incorrecta es rechazado', async () => {
     const r = await http('POST', '/api/auth/login', { username: 'admin', password: 'incorrecta' });
     esperar(r.status === 401, `Se esperaba 401 y se obtuvo ${r.status}`);
   });
+
+  await prueba('Autenticación', 'Login de administrador con credenciales válidas entrega un token', async () => {
+    esperar(ADMIN_PASSWORD, 'Defina TEST_ADMIN_PASSWORD (o ADMIN_PASSWORD) en el entorno para ejecutar las pruebas');
+    const r = await http('POST', '/api/auth/login', { username: 'admin', password: ADMIN_PASSWORD });
+    esperar(r.status === 200 && r.json.ok && r.json.usuario.rol === 'Administrador' && r.json.token, 'Login fallido');
+    token = r.json.token;
+  });
+
+  await prueba('Autenticación', 'La API rechaza consultas sin sesión (401)', async () => {
+    const r = await http('GET', '/api/procesos', null, { sinToken: true });
+    esperar(r.status === 401, `Se esperaba 401 y se obtuvo ${r.status}`);
+    const b = await http('DELETE', '/api/procesos/RAD-0000-000', null, { sinToken: true });
+    esperar(b.status === 401, `Eliminar sin sesión debía dar 401 y dio ${b.status}`);
+  });
+
+  await prueba('Autenticación', 'El código del servidor no se publica como archivo estático', async () => {
+    const res = await fetch(BASE_URL + '/server.js');
+    const texto = await res.text();
+    esperar(!texto.includes('require('), 'server.js es accesible desde el navegador');
+  });
+
+  if (!token) {
+    console.log('\n⛔ Sin token de sesión no es posible continuar con las pruebas de la API.');
+    process.exit(1);
+  }
 
   // ---------------------------------------------------------------- Novedades (ACT 46-48)
   await prueba('Novedades', 'Registro de novedad con campos propios (tipo de novedad, EPS)', async () => {
@@ -300,6 +324,7 @@ async function main() {
 
   // ---------------------------------------------------------------- Limpieza
   for (const id of creados) await http('DELETE', `/api/procesos/${id}`);
+  await http('POST', '/api/auth/logout');
 
   // ---------------------------------------------------------------- Informe
   const aprobadas = resultados.filter(r => r.resultado === 'APROBADA').length;
