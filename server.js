@@ -6,7 +6,7 @@ require('dotenv').config();
 const { pool, probarConexion, inicializarTablas } = require('./db');
 const {
   ESTADOS, TRANSICIONES, ESTADOS_FINALES, TIPOS_PROCESO, CAMPOS_POR_TIPO,
-  esEstadoValido, puedeTransitar, validarDetalle
+  esEstadoValido, puedeTransitar, validarDetalle, validarDatosBasicos, esFechaReal
 } = require('./estados');
 const { generateXlsx, generateCsv, buildExportData } = require('./excel-exporter');
 const {
@@ -16,6 +16,9 @@ const {
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Detrás del proxy de un hosting (p. ej. Render) se usa la IP real del cliente para el límite de intentos
+if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY));
 
 // Middlewares
 app.use(cors());
@@ -210,7 +213,7 @@ function construirFiltros(query) {
       LOWER(nombre) LIKE $${p} OR
       LOWER(apellidos) LIKE $${p} OR
       LOWER(nombre || ' ' || apellidos) LIKE $${p} OR
-      numero_doc LIKE $${p} OR
+      LOWER(numero_doc) LIKE $${p} OR
       COALESCE(celular, '') LIKE $${p} OR
       LOWER(COALESCE(direccion, '')) LIKE $${p} OR
       LOWER(id) LIKE $${p} OR
@@ -241,15 +244,13 @@ async function generarRadicado(client) {
   return `${prefijo}${String(siguiente).padStart(3, '0')}`;
 }
 
-function validarFechas({ fechaNacimiento, fechaExpedicion, fechaProceso }) {
-  const errores = [];
-  for (const [nombre, valor] of [['fecha de nacimiento', fechaNacimiento], ['fecha de expedición', fechaExpedicion], ['fecha del proceso', fechaProceso]]) {
-    if (valor && !REGEX_FECHA.test(valor)) errores.push(`La ${nombre} debe tener formato AAAA-MM-DD.`);
-  }
-  if (fechaNacimiento && fechaExpedicion && REGEX_FECHA.test(fechaNacimiento) && REGEX_FECHA.test(fechaExpedicion) && fechaExpedicion < fechaNacimiento) {
-    errores.push('La fecha de expedición no puede ser anterior a la fecha de nacimiento.');
-  }
-  return errores;
+/**
+ * Cabecera Content-Disposition que conserva tildes en el nombre del archivo (RFC 6266 / 5987):
+ * "filename" lleva una versión ASCII de respaldo y "filename*" el nombre exacto en UTF-8.
+ */
+function contentDisposition(nombre) {
+  const ascii = nombre.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(nombre)}`;
 }
 
 // =============================================================================
@@ -292,9 +293,19 @@ app.get('/api/procesos', async (req, res) => {
 // =============================================================================
 app.get('/api/procesos/exportar', async (req, res) => {
   try {
-    const { desde, hasta, tipo, estado, formato = 'xlsx' } = req.query;
+    const { formato = 'xlsx' } = req.query;
+    // Solo se usan (y se muestran en el encabezado del reporte) los filtros válidos,
+    // los mismos que construirFiltros aplica realmente en la consulta.
+    const tipo = TIPOS_PROCESO.includes(req.query.tipo) ? req.query.tipo : 'all';
+    const estado = esEstadoValido(req.query.estado) ? req.query.estado : 'all';
+    const desde = esFechaReal(req.query.desde) ? req.query.desde : '';
+    const hasta = esFechaReal(req.query.hasta) ? req.query.hasta : '';
+    const busqueda = req.query.search ? String(req.query.search).trim() : '';
+    if (desde && hasta && desde > hasta) {
+      return res.status(400).json({ ok: false, error: 'La fecha inicial no puede ser posterior a la fecha final.' });
+    }
     const usuario = req.usuario.nombreCompleto || req.usuario.username;
-    const { where, params } = construirFiltros(req.query);
+    const { where, params } = construirFiltros({ tipo, estado, desde, hasta, search: busqueda });
     const query = `SELECT ${COLUMNAS_PROCESO}, ${COLUMNAS_ULTIMO_MOVIMIENTO} FROM procesos ${JOIN_ULTIMO_MOVIMIENTO}${where} ORDER BY fecha_proceso DESC, created_at DESC;`;
     const result = await pool.query(query, params);
     const procesos = result.rows;
@@ -302,13 +313,15 @@ app.get('/api/procesos/exportar', async (req, res) => {
     const exportData = buildExportData(procesos, {
       desde,
       hasta,
-      tipo: tipo || 'all',
-      estado: estado || 'all',
-      usuario
+      tipo,
+      estado,
+      busqueda,
+      usuario,
+      fuente: 'Base de datos PostgreSQL'
     });
 
     const timestamp = fechaLocalISO();
-    const moduloPrefix = (tipo && tipo !== 'all') ? tipo.replace(/\s+/g, '_') : 'Procesos_Aseguramiento';
+    const moduloPrefix = tipo !== 'all' ? tipo.replace(/\s+/g, '_') : 'Procesos_Aseguramiento';
     let nombreRango = '';
     if (desde && hasta) nombreRango = `_${desde}_a_${hasta}`;
     else if (desde) nombreRango = `_desde_${desde}`;
@@ -319,14 +332,14 @@ app.get('/api/procesos/exportar', async (req, res) => {
       const csvContent = generateCsv(exportData);
       const filename = `${moduloPrefix}${nombreRango}.csv`;
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Disposition', contentDisposition(filename));
       return res.send(Buffer.from(csvContent, 'utf8'));
     }
 
     const xlsxBytes = generateXlsx(exportData);
     const filename = `${moduloPrefix}${nombreRango}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Disposition', contentDisposition(filename));
     return res.send(Buffer.from(xlsxBytes));
   } catch (err) {
     console.error('Error al exportar procesos desde PostgreSQL:', err.message);
@@ -448,9 +461,12 @@ app.post('/api/procesos', async (req, res) => {
       return res.status(400).json({ ok: false, error: `Estado no válido. Use: ${ESTADOS.join(', ')}.` });
     }
 
-    const erroresFecha = validarFechas({ fechaNacimiento, fechaExpedicion, fechaProceso });
-    if (erroresFecha.length) {
-      return res.status(400).json({ ok: false, error: erroresFecha.join(' ') });
+    const erroresDatos = validarDatosBasicos(
+      { nombre, apellidos, tipoDoc, numeroDoc, celular, direccion, fechaNacimiento, fechaExpedicion, fechaProceso, descripcion },
+      { hoy: fechaLocalISO() }
+    );
+    if (erroresDatos.length) {
+      return res.status(400).json({ ok: false, error: erroresDatos.join(' '), errores: erroresDatos });
     }
 
     // Validar campos propios del módulo (novedades, afiliaciones, movilidades, portabilidades)
@@ -516,7 +532,10 @@ app.put('/api/procesos/:id', async (req, res) => {
     } = req.body;
     const usuario = req.usuario.username;
 
-    const actual = await client.query('SELECT tipo, estado, detalle, fecha_expedicion FROM procesos WHERE id = $1;', [id]);
+    const actual = await client.query(
+      `SELECT tipo, estado, detalle, fecha_expedicion, tipo_doc,
+              TO_CHAR(fecha_nacimiento, 'YYYY-MM-DD') AS fecha_nacimiento
+       FROM procesos WHERE id = $1;`, [id]);
     if (actual.rows.length === 0) {
       return res.status(404).json({ ok: false, error: 'Proceso no encontrado para actualizar.' });
     }
@@ -532,9 +551,16 @@ app.put('/api/procesos/:id', async (req, res) => {
     if (estado && !esEstadoValido(estado)) {
       return res.status(400).json({ ok: false, error: `Estado no válido. Use: ${ESTADOS.join(', ')}.` });
     }
-    const erroresFecha = validarFechas({ fechaNacimiento, fechaExpedicion, fechaProceso });
-    if (erroresFecha.length) {
-      return res.status(400).json({ ok: false, error: erroresFecha.join(' ') });
+    // Edición parcial: se validan los campos que llegan; el documento se valida contra su tipo
+    // (el nuevo o el que ya tenía) y la expedición contra el nacimiento vigente.
+    const erroresDatos = validarDatosBasicos({
+      nombre, apellidos, celular, direccion, fechaProceso, descripcion, fechaExpedicion,
+      tipoDoc: tipoDoc !== undefined ? tipoDoc : previo.tipo_doc,
+      numeroDoc,
+      fechaNacimiento: fechaNacimiento !== undefined ? fechaNacimiento : (fechaExpedicion ? previo.fecha_nacimiento : undefined)
+    }, { parcial: true, hoy: fechaLocalISO() });
+    if (erroresDatos.length) {
+      return res.status(400).json({ ok: false, error: erroresDatos.join(' '), errores: erroresDatos });
     }
 
     // Si viene detalle (o cambió el tipo), validar los campos propios del módulo

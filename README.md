@@ -14,7 +14,7 @@ Portal web para la gestión de los procesos de aseguramiento del SGSSS: **noveda
 | `schema.sql` | Script DDL completo (`usuarios`, `procesos`, `historial_estados`, índices y datos de ejemplo). |
 | `init-db.js` | Diagnóstico de conexión e inicialización manual de la base de datos (`npm run init-db`). |
 | `test-api.js` | Pruebas preliminares automatizadas de todos los módulos (`npm test`). Genera `RESULTADOS_PRUEBAS.md`. |
-| `app.js` | Lógica del frontend: módulos, formularios dinámicos, filtros, seguimiento y caché local de contingencia. |
+| `app.js` | Lógica del frontend: módulos, formularios dinámicos, filtros, seguimiento y copia local de solo consulta (los cambios solo se guardan en PostgreSQL). |
 | `index.html` / `styles.css` | Interfaz gráfica (login, panel, módulos, consulta, seguimiento y modales). |
 | `PRUEBAS_PRELIMINARES.md` | Registro de pruebas, lista de verificación y ajustes realizados (ACT 59 y 60). |
 | `.env` | Variables de entorno con las credenciales de PostgreSQL. |

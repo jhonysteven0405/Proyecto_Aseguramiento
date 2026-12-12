@@ -317,6 +317,58 @@ async function main() {
     esperar(r.status === 400, `Se esperaba 400 y se obtuvo ${r.status}`);
   });
 
+  await prueba('Validación', 'Datos básicos inválidos son rechazados con 400 (no error 500)', async () => {
+    const casos = [
+      { numeroDoc: 'ABC123' }, { celular: 'llamar' }, { tipoDoc: 'ZZZ' },
+      { fechaProceso: '2026-02-31' }, { fechaNacimiento: '2099-01-01' }, { nombre: 'a'.repeat(150) }
+    ];
+    for (const extra of casos) {
+      const r = await http('POST', '/api/procesos', persona({ tipo: 'Novedad', detalle: { tipoNovedad: 'Otra', eps: 'X' }, ...extra }));
+      esperar(r.status === 400, `${JSON.stringify(extra).slice(0, 40)} → se esperaba 400 y se obtuvo ${r.status}`);
+    }
+    return `${casos.length} casos rechazados`;
+  });
+
+  await prueba('Validación', 'Pasaporte alfanumérico se acepta y se encuentra por búsqueda', async () => {
+    const r = await http('POST', '/api/procesos', persona({ tipo: 'Novedad', tipoDoc: 'PAS', numeroDoc: 'ZX998877', detalle: { tipoNovedad: 'Otra', eps: 'X' } }));
+    esperar(r.status === 201, 'No se registró el pasaporte: ' + JSON.stringify(r.json));
+    creados.push(r.json.data.id);
+    const b = await http('GET', '/api/procesos?search=zx9988');
+    esperar(b.json.data.some(p => p.id === r.json.data.id), 'La búsqueda no encuentra el pasaporte');
+  });
+
+  // ---------------------------------------------------------------- Reportes
+  await prueba('Reportes', 'El reporte trae los mismos registros que la consulta con los mismos filtros', async () => {
+    const filtros = 'tipo=Novedad&desde=2026-10-30&hasta=2026-10-30';
+    const lista = await http('GET', `/api/procesos?${filtros}`);
+    const res = await fetch(`${BASE_URL}/api/procesos/exportar?${filtros}&formato=csv`, { headers: { Authorization: `Bearer ${token}` } });
+    esperar(res.status === 200, `Exportación respondió ${res.status}`);
+    const lineas = (await res.text()).replace(/^﻿/, '').split('\r\n');
+    const radicados = lineas.slice(1).map(l => l.split(';')[1].replace(/"/g, ''));
+    const esperados = lista.json.data.map(p => p.id);
+    esperar(radicados.length === esperados.length && esperados.every((id, i) => id === radicados[i]),
+      `Reporte: ${radicados.join(',')} · Consulta: ${esperados.join(',')}`);
+    return `${radicados.length} registros coinciden`;
+  });
+
+  await prueba('Reportes', 'El nombre del archivo conserva las tildes del módulo', async () => {
+    const res = await fetch(`${BASE_URL}/api/procesos/exportar?tipo=${encodeURIComponent('Afiliación')}`, { headers: { Authorization: `Bearer ${token}` } });
+    const disp = res.headers.get('content-disposition') || '';
+    const m = disp.match(/filename\*=UTF-8''([^;]+)/);
+    esperar(m && decodeURIComponent(m[1]).startsWith('Afiliación_'), 'Nombre de archivo incorrecto: ' + disp);
+  });
+
+  await prueba('Reportes', 'Rango de fechas invertido en la exportación es rechazado', async () => {
+    const res = await fetch(`${BASE_URL}/api/procesos/exportar?desde=2026-12-01&hasta=2026-01-01`, { headers: { Authorization: `Bearer ${token}` } });
+    esperar(res.status === 400, `Se esperaba 400 y se obtuvo ${res.status}`);
+  });
+
+  await prueba('Reportes', 'Un dato que empieza por "=" no se exporta como fórmula en el CSV (unidad)', async () => {
+    const X = require('./excel-exporter');
+    const d = X.buildExportData([{ id: 'R', tipo: 'Novedad', nombre: '=1+1', apellidos: 'x', detalle: {} }], {});
+    esperar(X.generateCsv(d).includes(`"'=1+1"`), 'La celda no quedó protegida');
+  });
+
   await prueba('Validación', 'validarDetalle normaliza y detecta campos faltantes (unidad)', async () => {
     const v = validarDetalle('Afiliación', { regimen: 'Subsidiado', eps: '  Emssanar  ' });
     esperar(!v.ok && v.errores.length === 1 && v.detalle.eps === 'Emssanar', 'Validación de detalle incorrecta');

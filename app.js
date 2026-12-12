@@ -1,7 +1,7 @@
 /**
  * SISTEMA DE GESTIÓN Y ASEGURAMIENTO EN SALUD — Alcaldía de Sapuyes
  * Lógica interactiva del frontend:
- * - Autenticación (Administrador / Coordinador) contra la API o en contingencia local.
+ * - Autenticación (Administrador / Coordinador) contra la API.
  * - Módulos de Novedades, Afiliaciones, Movilidades y Portabilidades con campos propios (ACT 45-54).
  * - Búsqueda y filtros por estado y rango de fechas (ACT 55-56).
  * - Seguimiento de procesos con diagrama de estados e historial (ACT 57).
@@ -465,43 +465,24 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.setItem(STORAGE_KEY_PROCESOS, JSON.stringify(procesos));
   }
 
-  function siguienteRadicadoLocal() {
-    const year = new Date().getFullYear();
-    const prefijo = `RAD-${year}-`;
-    let maximo = 0;
-    procesos.forEach(p => {
-      if (p.id && p.id.startsWith(prefijo)) {
-        const n = parseInt(p.id.slice(prefijo.length), 10);
-        if (!isNaN(n) && n > maximo) maximo = n;
-      }
-    });
-    return `${prefijo}${String(maximo + 1).padStart(3, '0')}`;
+  // Un registro solo se da por guardado cuando PostgreSQL lo confirma. No se guardan copias
+  // "solo locales": nunca llegarían a la base de datos y se perderían al cerrar sesión.
+  function mensajeSinGuardar(e, accion) {
+    if (e.status && e.status < 500) return e.message; // validación o permisos: mensaje del servidor
+    return `No se pudo ${accion}: el servidor o la base de datos no responden. No se hizo ningún cambio; intente de nuevo.`;
   }
 
-  // Registrar un nuevo proceso (PostgreSQL con contingencia local)
   async function procesarNuevoRegistro(datos) {
     try {
       const json = await api('/api/procesos', { method: 'POST', body: JSON.stringify({ ...datos, usuario: nombreUsuarioActual() }) });
       procesos.unshift(normalizarProceso(json.data));
       guardarEnCacheLocal();
       actualizarDashboard();
-      return { ok: true, proceso: json.data, origen: 'postgres' };
+      return { ok: true, proceso: json.data };
     } catch (e) {
-      // Errores de validación del servidor (400/409/422) se muestran al usuario; otros, contingencia local
-      if (e.status && e.status < 500) return { ok: false, error: e.message };
-      console.warn('No se pudo guardar en PostgreSQL mediante API, guardando en contingencia local:', e.message);
+      console.warn('No se pudo registrar el proceso:', e.message);
+      return { ok: false, error: mensajeSinGuardar(e, 'registrar el trámite') };
     }
-
-    const nuevo = normalizarProceso({
-      id: siguienteRadicadoLocal(),
-      ...datos,
-      registradoPor: nombreUsuarioActual(),
-      historial: [{ estadoAnterior: null, estadoNuevo: datos.estado, observacion: 'Registro inicial del proceso', usuario: nombreUsuarioActual(), fecha: new Date().toISOString() }]
-    });
-    procesos.unshift(nuevo);
-    guardarEnCacheLocal();
-    actualizarDashboard();
-    return { ok: true, proceso: nuevo, origen: 'local' };
   }
 
   // =========================================================================
@@ -625,13 +606,45 @@ document.addEventListener('DOMContentLoaded', () => {
         !datos.fechaNacimiento || !datos.fechaProceso || !datos.descripcion) {
       errores.push('Por favor completa todos los campos obligatorios del ciudadano y del trámite.');
     }
+    errores.push(...validarDatosBasicosLocal(datos));
+    errores.push(...validarDetalleLocal(tipo, datos.detalle));
+    return { datos, errores };
+  }
+
+  // Espejo de validarDatosBasicos (estados.js): las mismas reglas en el navegador y en el servidor
+  function esFechaReal(valor) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(valor || ''))) return false;
+    const [y, m, d] = valor.split('-').map(Number);
+    const f = new Date(Date.UTC(y, m - 1, d));
+    return f.getUTCFullYear() === y && f.getUTCMonth() === m - 1 && f.getUTCDate() === d;
+  }
+
+  function validarDatosBasicosLocal(datos) {
+    const errores = [];
+    const hoy = fechaLocalISO();
+    if (datos.numeroDoc) {
+      const okDoc = datos.tipoDoc === 'PAS' ? /^[A-Za-z0-9]{5,15}$/.test(datos.numeroDoc) : /^\d{6,15}$/.test(datos.numeroDoc);
+      if (!okDoc) {
+        errores.push(datos.tipoDoc === 'PAS'
+          ? 'El número de pasaporte debe tener de 5 a 15 letras o dígitos.'
+          : 'El número de documento debe contener solo dígitos (6 a 15).');
+      }
+    }
+    if (datos.celular && !/^\d{7,12}$/.test(datos.celular)) errores.push('El número de celular debe contener solo dígitos (7 a 12).');
+    const limites = { nombre: 100, apellidos: 100, direccion: 200, descripcion: 2000 };
+    Object.entries(limites).forEach(([campo, max]) => {
+      if (datos[campo] && datos[campo].length > max) errores.push(`El campo "${campo}" admite como máximo ${max} caracteres.`);
+    });
+    const nombres = { fechaNacimiento: 'fecha de nacimiento', fechaExpedicion: 'fecha de expedición', fechaProceso: 'fecha del proceso' };
+    Object.entries(nombres).forEach(([campo, nombre]) => {
+      if (datos[campo] && !esFechaReal(datos[campo])) errores.push(`La ${nombre} no es una fecha válida.`);
+    });
+    if (datos.fechaNacimiento && datos.fechaNacimiento > hoy) errores.push('La fecha de nacimiento no puede ser posterior a hoy.');
+    if (datos.fechaExpedicion && datos.fechaExpedicion > hoy) errores.push('La fecha de expedición no puede ser posterior a hoy.');
     if (datos.fechaNacimiento && datos.fechaExpedicion && datos.fechaExpedicion < datos.fechaNacimiento) {
       errores.push('La fecha de expedición no puede ser anterior a la fecha de nacimiento.');
     }
-    if (!/^\d{6,15}$/.test(datos.numeroDoc)) errores.push('El número de documento debe contener solo dígitos (6 a 15).');
-    if (!/^\d{7,12}$/.test(datos.celular)) errores.push('El número de celular debe contener solo dígitos (7 a 12).');
-    errores.push(...validarDetalleLocal(tipo, datos.detalle));
-    return { datos, errores };
+    return errores;
   }
 
   modalProcessForm.addEventListener('submit', async (e) => {
@@ -646,7 +659,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!r.ok) { mostrarToast(r.error, 'error'); return; }
 
     cerrarModal();
-    mostrarToast(`${datos.tipo} ${r.proceso.id} registrada ${r.origen === 'postgres' ? 'en PostgreSQL' : 'localmente (sin conexión)'}.`, 'success');
+    mostrarToast(`${datos.tipo} ${r.proceso.id} registrada en PostgreSQL.`, 'success');
     btnOpenModal.innerHTML = '✓ ¡Proceso Registrado!';
     btnOpenModal.style.backgroundColor = 'var(--afiliacion)';
     setTimeout(() => {
@@ -871,8 +884,11 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       await api(`/api/procesos/${encodeURIComponent(id)}`, { method: 'DELETE' });
     } catch (e) {
-      if (e.status === 404) { /* ya no existe en BD */ }
-      else console.warn('No se pudo eliminar en PostgreSQL mediante API:', e.message);
+      if (e.status !== 404) { // 404: ya no existe en la base de datos
+        console.warn('No se pudo eliminar:', e.message);
+        mostrarToast(mensajeSinGuardar(e, 'eliminar el trámite'), 'error');
+        return;
+      }
     }
     procesos = procesos.filter(p => p.id !== id);
     guardarEnCacheLocal();
@@ -1162,9 +1178,7 @@ document.addEventListener('DOMContentLoaded', () => {
         !datos.fechaNacimiento || !datos.fechaProceso) {
       errores.push('Por favor completa todos los campos obligatorios.');
     }
-    if (datos.fechaNacimiento && datos.fechaExpedicion && datos.fechaExpedicion < datos.fechaNacimiento) {
-      errores.push('La fecha de expedición no puede ser anterior a la fecha de nacimiento.');
-    }
+    errores.push(...validarDatosBasicosLocal(datos));
     errores.push(...validarDetalleLocal(datos.tipo, datos.detalle));
     if (errores.length) { mostrarToast(errores.join(' '), 'error'); return; }
 
@@ -1173,13 +1187,14 @@ document.addEventListener('DOMContentLoaded', () => {
       const json = await api(`/api/procesos/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(datos) });
       actualizado = normalizarProceso(json.data);
     } catch (err) {
-      if (err.status && err.status < 500) { mostrarToast(err.message, 'error'); return; }
-      console.warn('API no disponible para actualizar, guardando localmente:', err.message);
+      console.warn('No se pudo actualizar:', err.message);
+      mostrarToast(mensajeSinGuardar(err, 'actualizar el trámite'), 'error');
+      return;
     }
 
     const idx = procesos.findIndex(p => p.id === id);
     if (idx !== -1) {
-      procesos[idx] = actualizado ? { ...procesos[idx], ...actualizado } : { ...procesos[idx], ...datos };
+      procesos[idx] = { ...procesos[idx], ...actualizado };
       guardarEnCacheLocal();
       actualizarDashboard();
     }
@@ -1274,18 +1289,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     btnGuardarEstado.disabled = true;
     let movimiento = null;
-    let origen = 'local';
     try {
       const json = await api(`/api/procesos/${encodeURIComponent(proc.id)}/estado`, {
         method: 'PATCH',
         body: JSON.stringify({ estado: nuevo, observacion, usuario: nombreUsuarioActual() })
       });
       movimiento = json.movimiento;
-      origen = 'postgres';
     } catch (err) {
-      if (err.status && err.status < 500) { mostrarToast(err.message, 'error'); btnGuardarEstado.disabled = false; return; }
-      console.warn('API no disponible para cambiar estado, registrando localmente:', err.message);
-      movimiento = { estadoAnterior: proc.estado, estadoNuevo: nuevo, observacion, usuario: nombreUsuarioActual(), fecha: new Date().toISOString() };
+      console.warn('No se pudo cambiar el estado:', err.message);
+      mostrarToast(mensajeSinGuardar(err, 'cambiar el estado'), 'error');
+      btnGuardarEstado.disabled = false;
+      return;
     }
 
     const idx = procesos.findIndex(p => p.id === proc.id);
@@ -1300,7 +1314,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     btnGuardarEstado.disabled = false;
     cerrarCambioEstado();
-    mostrarToast(`${proc.id} pasó a "${nuevo}" ${origen === 'postgres' ? '(registrado en PostgreSQL)' : '(registrado localmente)'}.`, 'success');
+    mostrarToast(`${proc.id} pasó a "${nuevo}" (registrado en PostgreSQL).`, 'success');
     if (document.getElementById('sectionSeguimiento')?.classList.contains('active')) cargarSeguimiento();
   });
 
@@ -1687,15 +1701,23 @@ document.addEventListener('DOMContentLoaded', () => {
               forzarCierreSesion('Su sesión venció. Inicie sesión nuevamente.');
               return;
             }
+            if (resp.status === 400) {
+              const j = await resp.json().catch(() => ({}));
+              const errVal = new Error(j.error || 'Filtros de exportación no válidos.');
+              errVal.esValidacion = true;
+              throw errVal;
+            }
             if (resp.ok) {
-              const disp = resp.headers.get('Content-Disposition');
-              if (disp && disp.includes('filename=')) {
-                const match = disp.match(/filename=["']?([^"';]+)["']?/);
-                if (match && match[1]) filename = match[1].trim();
-              }
+              const disp = resp.headers.get('Content-Disposition') || '';
+              // Preferir filename* (UTF-8, conserva tildes); si no está, usar filename
+              const utf8 = disp.match(/filename\*=UTF-8''([^;]+)/i);
+              const simple = disp.match(/filename="?([^";]+)"?/i);
+              if (utf8) filename = decodeURIComponent(utf8[1].trim());
+              else if (simple) filename = simple[1].trim();
               blob = await resp.blob();
             }
           } catch (fetchErr) {
+            if (fetchErr.esValidacion) throw fetchErr;
             console.warn('API no disponible, generando exportación con el motor local:', fetchErr);
           }
         }
@@ -1716,7 +1738,8 @@ document.addEventListener('DOMContentLoaded', () => {
             hasta,
             tipo,
             estado,
-            usuario: usuarioActual ? (usuarioActual.nombreCompleto || usuarioActual.username) : 'Usuario Activo'
+            usuario: usuarioActual ? (usuarioActual.nombreCompleto || usuarioActual.username) : 'Usuario Activo',
+            fuente: 'Datos locales del navegador (sin conexión con la base de datos)'
           });
 
           const timestamp = fechaLocalISO();

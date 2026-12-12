@@ -172,6 +172,16 @@
   }
 
   /**
+   * Fecha AAAA-MM-DD → DD/MM/AAAA (el mismo formato que muestra la aplicación en pantalla).
+   */
+  function formatearFecha(valor) {
+    if (!valor) return '';
+    const s = String(valor);
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+  }
+
+  /**
    * Formatea los datos específicos del módulo a un texto conciso y ordenado
    */
   function formatearDetalle(tipo, detalleRaw) {
@@ -199,7 +209,7 @@
       }
       if (detalle.eps) partes.push(`EPS: ${detalle.eps}`);
       if (detalle.fechaInicio) {
-        partes.push(`Vigencia: ${detalle.fechaInicio}${detalle.fechaFin ? ' al ' + detalle.fechaFin : ' (indefinida)'}`);
+        partes.push(`Vigencia: ${formatearFecha(detalle.fechaInicio)}${detalle.fechaFin ? ' al ' + formatearFecha(detalle.fechaFin) : ' (indefinida)'}`);
       }
       if (detalle.motivo) partes.push(`Motivo: ${detalle.motivo}`);
     } else {
@@ -221,7 +231,7 @@
   /**
    * Prepara la estructura tabular de datos a partir de una lista de procesos y parámetros de filtro
    */
-  function buildExportData(procesos, { desde = '', hasta = '', tipo = 'all', estado = 'all', usuario = '' } = {}) {
+  function buildExportData(procesos, { desde = '', hasta = '', tipo = 'all', estado = 'all', usuario = '', busqueda = '', fuente = '' } = {}) {
     const headers = [
       'N°',
       'Radicado',
@@ -280,15 +290,15 @@
         p.id || '',
         p.tipo || '',
         p.estado || '',
-        p.fechaProceso || '',
+        formatearFecha(p.fechaProceso),
         p.nombre || '',
         p.apellidos || '',
         p.tipoDoc || '',
         String(p.numeroDoc || ''),
         String(p.celular || ''),
         p.direccion || '',
-        p.fechaNacimiento || '',
-        p.fechaExpedicion || '',
+        formatearFecha(p.fechaNacimiento),
+        formatearFecha(p.fechaExpedicion),
         obtenerEps(p),
         formatearDetalle(p.tipo, p.detalle),
         p.descripcion || '',
@@ -303,17 +313,20 @@
 
     let periodoStr = 'Histórico Completo';
     if (desde && hasta) {
-      periodoStr = `Del ${desde} al ${hasta}`;
+      periodoStr = `Del ${formatearFecha(desde)} al ${formatearFecha(hasta)}`;
     } else if (desde) {
-      periodoStr = `A partir del ${desde}`;
+      periodoStr = `A partir del ${formatearFecha(desde)}`;
     } else if (hasta) {
-      periodoStr = `Hasta el ${hasta}`;
+      periodoStr = `Hasta el ${formatearFecha(hasta)}`;
     }
 
     const filtroTipoStr = (tipo && tipo !== 'all') ? tipo : 'Todos los módulos';
     const filtroEstadoStr = (estado && estado !== 'all') ? estado : 'Todos los estados';
 
-    const meta = `Período: ${periodoStr} | Módulo: ${filtroTipoStr} | Estado: ${filtroEstadoStr} | Total registros: ${procesos.length} | Emitido: ${fechaEmision} | Por: ${usuario || 'Usuario Activo'}`;
+    let meta = `Período: ${periodoStr} | Módulo: ${filtroTipoStr} | Estado: ${filtroEstadoStr}`;
+    if (busqueda) meta += ` | Búsqueda: "${busqueda}"`;
+    meta += ` | Total registros: ${procesos.length} | Emitido: ${fechaEmision} | Por: ${usuario || 'Usuario Activo'}`;
+    if (fuente) meta += ` | Fuente: ${fuente}`;
 
     return {
       title: 'ALCALDÍA MUNICIPAL DE SAPUYES — SECRETARÍA DE SALUD',
@@ -489,8 +502,11 @@
   function generateCsv({ headers, rows }) {
     function escapeCsv(val) {
       if (val === null || val === undefined) return '""';
-      const s = String(val).replace(/"/g, '""');
-      return `"${s}"`;
+      let s = String(val);
+      // Evita la inyección de fórmulas: Excel ejecuta como fórmula un texto que empieza por = + - @
+      // (o tabulador / retorno). Se antepone un apóstrofo para que se muestre como texto.
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
     }
 
     const lines = [];
@@ -509,6 +525,7 @@
     createZip,
     escapeXml,
     getColName,
+    formatearFecha,
     formatearDetalle,
     buildExportData,
     generateXlsx,

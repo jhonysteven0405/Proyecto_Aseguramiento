@@ -99,6 +99,14 @@ function validarDetalle(tipo, detalle) {
       errores.push(`Valor no válido para "${campo.label}".`);
       continue;
     }
+    if (campo.tipo === 'date' && !esFechaReal(valor)) {
+      errores.push(`"${campo.label}" no es una fecha válida (AAAA-MM-DD).`);
+      continue;
+    }
+    if (campo.tipo === 'text' && valor.length > 150) {
+      errores.push(`"${campo.label}" admite como máximo 150 caracteres.`);
+      continue;
+    }
     salida[campo.key] = valor;
   }
 
@@ -112,13 +120,80 @@ function validarDetalle(tipo, detalle) {
   return { ok: errores.length === 0, detalle: salida, errores };
 }
 
+// =============================================================================
+// VALIDACIÓN DE LOS DATOS BÁSICOS DEL CIUDADANO
+// (la misma regla está replicada en app.js para validar en el navegador)
+// =============================================================================
+const TIPOS_DOCUMENTO = ['CC', 'TI', 'RC', 'CE', 'PPT', 'PAS'];
+const LONGITUD_MAXIMA = { nombre: 100, apellidos: 100, direccion: 200, descripcion: 2000 };
+
+/** true si la cadena AAAA-MM-DD corresponde a un día que existe en el calendario. */
+function esFechaReal(valor) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(valor || ''))) return false;
+  const [y, m, d] = valor.split('-').map(Number);
+  const f = new Date(Date.UTC(y, m - 1, d));
+  return f.getUTCFullYear() === y && f.getUTCMonth() === m - 1 && f.getUTCDate() === d;
+}
+
+/** Documento: solo dígitos (6 a 15); el pasaporte admite letras y dígitos (5 a 15). */
+function documentoValido(tipoDoc, numeroDoc) {
+  const n = String(numeroDoc || '').trim();
+  return tipoDoc === 'PAS' ? /^[A-Za-z0-9]{5,15}$/.test(n) : /^\d{6,15}$/.test(n);
+}
+
+/**
+ * Valida los datos básicos. Con parcial=true (edición) solo se validan los campos que vienen.
+ * hoy: fecha local AAAA-MM-DD contra la que se comparan las fechas que no pueden ser futuras.
+ */
+function validarDatosBasicos(datos, { parcial = false, hoy } = {}) {
+  const errores = [];
+  const viene = k => datos[k] !== undefined && datos[k] !== null && String(datos[k]).trim() !== '';
+  const revisar = k => !parcial || datos[k] !== undefined;
+
+  if (revisar('tipoDoc') && !TIPOS_DOCUMENTO.includes(datos.tipoDoc)) {
+    errores.push(`Tipo de documento no válido. Use: ${TIPOS_DOCUMENTO.join(', ')}.`);
+  }
+  if (viene('numeroDoc') && !documentoValido(datos.tipoDoc, datos.numeroDoc)) {
+    errores.push(datos.tipoDoc === 'PAS'
+      ? 'El número de pasaporte debe tener de 5 a 15 letras o dígitos.'
+      : 'El número de documento debe contener solo dígitos (6 a 15).');
+  }
+  if (viene('celular') && !/^\d{7,12}$/.test(String(datos.celular).trim())) {
+    errores.push('El número de celular debe contener solo dígitos (7 a 12).');
+  }
+  for (const [campo, max] of Object.entries(LONGITUD_MAXIMA)) {
+    if (viene(campo) && String(datos[campo]).trim().length > max) {
+      errores.push(`El campo "${campo}" admite como máximo ${max} caracteres.`);
+    }
+  }
+  const nombresFecha = { fechaNacimiento: 'fecha de nacimiento', fechaExpedicion: 'fecha de expedición', fechaProceso: 'fecha del proceso' };
+  for (const [campo, nombre] of Object.entries(nombresFecha)) {
+    if (viene(campo) && !esFechaReal(datos[campo])) errores.push(`La ${nombre} no es una fecha válida (AAAA-MM-DD).`);
+  }
+  if (hoy) {
+    if (viene('fechaNacimiento') && esFechaReal(datos.fechaNacimiento) && datos.fechaNacimiento > hoy) {
+      errores.push('La fecha de nacimiento no puede ser posterior a hoy.');
+    }
+    if (viene('fechaExpedicion') && esFechaReal(datos.fechaExpedicion) && datos.fechaExpedicion > hoy) {
+      errores.push('La fecha de expedición no puede ser posterior a hoy.');
+    }
+  }
+  if (viene('fechaNacimiento') && viene('fechaExpedicion') && datos.fechaExpedicion < datos.fechaNacimiento) {
+    errores.push('La fecha de expedición no puede ser anterior a la fecha de nacimiento.');
+  }
+  return errores;
+}
+
 module.exports = {
   ESTADOS,
   TRANSICIONES,
   ESTADOS_FINALES,
   TIPOS_PROCESO,
+  TIPOS_DOCUMENTO,
   CAMPOS_POR_TIPO,
   esEstadoValido,
   puedeTransitar,
-  validarDetalle
+  validarDetalle,
+  validarDatosBasicos,
+  esFechaReal
 };
