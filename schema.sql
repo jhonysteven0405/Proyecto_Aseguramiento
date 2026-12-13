@@ -166,3 +166,6 @@ INSERT INTO historial_estados (proceso_id, estado_anterior, estado_nuevo, observ
 SELECT p.id, NULL, p.estado, 'Registro inicial del proceso', 'sistema', p.created_at
 FROM procesos p
 WHERE NOT EXISTS (SELECT 1 FROM historial_estados h WHERE h.proceso_id = p.id);
+
+-- Último radicado entregado por año (un radicado eliminado no se reutiliza)
+CREATE TABLE IF NOT EXISTS consecutivos (anio INTEGER PRIMARY KEY, ultimo INTEGER NOT NULL);

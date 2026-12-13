@@ -2,6 +2,8 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 require('dotenv').config();
+// Los servidores en la nube usan hora universal; las fechas del sistema deben ser las de Colombia
+process.env.TZ = 'America/Bogota';
 
 const { pool, probarConexion, inicializarTablas } = require('./db');
 const {
@@ -230,18 +232,21 @@ function construirFiltros(query) {
 
 /**
  * Genera el siguiente radicado del año: RAD-AAAA-NNN.
- * Usa el mayor consecutivo existente (no el conteo) para no repetir radicados tras eliminaciones.
+ * El último número entregado se guarda en "consecutivos", así un radicado eliminado no se vuelve a asignar.
+ * La fila queda bloqueada hasta el COMMIT, por lo que dos registros simultáneos no reciben el mismo número.
  */
 async function generarRadicado(client) {
   const year = new Date().getFullYear();
   const prefijo = `RAD-${year}-`;
   const r = await client.query(
-    `SELECT COALESCE(MAX(CAST(SUBSTRING(id FROM ${prefijo.length + 1}) AS INTEGER)), 0) AS maximo
-     FROM procesos WHERE id LIKE $1 AND SUBSTRING(id FROM ${prefijo.length + 1}) ~ '^[0-9]+$';`,
-    [`${prefijo}%`]
+    `INSERT INTO consecutivos (anio, ultimo)
+     SELECT $1, COALESCE(MAX(CAST(SUBSTRING(id FROM ${prefijo.length + 1}) AS INTEGER)), 0) + 1
+     FROM procesos WHERE id LIKE $2 AND SUBSTRING(id FROM ${prefijo.length + 1}) ~ '^[0-9]+$'
+     ON CONFLICT (anio) DO UPDATE SET ultimo = GREATEST(consecutivos.ultimo + 1, EXCLUDED.ultimo)
+     RETURNING ultimo;`,
+    [year, `${prefijo}%`]
   );
-  const siguiente = parseInt(r.rows[0].maximo, 10) + 1;
-  return `${prefijo}${String(siguiente).padStart(3, '0')}`;
+  return `${prefijo}${String(r.rows[0].ultimo).padStart(3, '0')}`;
 }
 
 /**

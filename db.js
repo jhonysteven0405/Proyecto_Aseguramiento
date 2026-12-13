@@ -194,6 +194,16 @@ async function inicializarTablas() {
       WHERE NOT EXISTS (SELECT 1 FROM historial_estados h WHERE h.proceso_id = p.id);
     `);
 
+    // 7. Último radicado entregado por año (no retrocede al eliminar procesos)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS consecutivos (anio INTEGER PRIMARY KEY, ultimo INTEGER NOT NULL);
+      INSERT INTO consecutivos (anio, ultimo)
+      SELECT CAST(SUBSTRING(id FROM 5 FOR 4) AS INTEGER), MAX(CAST(SUBSTRING(id FROM 10) AS INTEGER))
+      FROM procesos WHERE id ~ '^RAD-[0-9]{4}-[0-9]+$'
+      GROUP BY 1
+      ON CONFLICT (anio) DO UPDATE SET ultimo = GREATEST(consecutivos.ultimo, EXCLUDED.ultimo);
+    `);
+
     await client.query('COMMIT');
     console.log('✅ Estructura de base de datos PostgreSQL verificada e inicializada correctamente.');
     return { ok: true };

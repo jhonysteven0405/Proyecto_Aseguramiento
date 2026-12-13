@@ -14,3 +14,6 @@ npm-debug.log*
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Evidencias de pruebas (pueden contener datos personales)
+evidencias/
